@@ -8,6 +8,7 @@ import colorsys
 from transformers.dynamic_module_utils import get_imports
 import comfy.model_management
 from .imagefunc import *
+import traceback
 
 colormap = ['blue', 'orange', 'green', 'purple', 'brown', 'pink', 'gray', 'olive', 'cyan', 'red',
             'lime', 'indigo', 'violet', 'aqua', 'magenta', 'coral', 'gold', 'tan', 'skyblue']
@@ -68,7 +69,6 @@ def load_model(version):
                                                          torch_dtype=torch.float32, trust_remote_code=True)
             processor = AutoTokenizer.from_pretrained(model_path, trust_remote_code=True)
         except Exception as e:
-            sys.path.append(model_path)
             # Import the Florence modules
             if version == 'large-PromptGen-v1.5':
                 from florence2_large.modeling_florence2 import Florence2ForConditionalGeneration
@@ -77,8 +77,26 @@ def load_model(version):
                 from florence2_base_ft.modeling_florence2 import Florence2ForConditionalGeneration
                 from florence2_base_ft.configuration_florence2 import Florence2Config
             else:
-                log(f"Error loading model or tokenizer: {str(e)}", message_type='error')
-                return (None, None)
+                if isinstance(e, AttributeError) and e.name == "_supports_sdpa":
+                    try:
+                        florance_2_type = type(e.obj)
+                        florance_2_type._supports_sdpa = True # type: ignore
+                        model = florance_2_type.from_pretrained(
+                            model_path,
+                            attn_implementation=attention,
+                            device_map=device,
+                            torch_dtype=torch.float32,
+                            trust_remote_code=True
+                        )
+                        processor = AutoProcessor.from_pretrained(model_path, trust_remote_code=True)
+                        return model.to(device), processor
+                    except Exception as e:
+                        log(f"Couldn't set _supports_sdpa: {str(e)}", message_type='warning')
+                        traceback.print_exc()
+                        return (None, None)
+                else:
+                    log(f"Error loading model or tokenizer: {str(e)}", message_type='error')
+                    return (None, None)
 
             # Load the model configuration
             model_config = Florence2Config.from_pretrained(model_path)
@@ -219,6 +237,7 @@ def run_example(model, processor, task_prompt, image, max_new_tokens, num_beams,
         early_stopping=False,
         do_sample=do_sample,
         num_beams=num_beams,
+        use_cache=False,
     )
     generated_text = processor.batch_decode(generated_ids, skip_special_tokens=False)[0]
     parsed_answer = processor.post_process_generation(
